@@ -1,0 +1,69 @@
+name: Deploy to Google Cloud
+
+# Every change on main publishes a preview link.
+# The live website changes only when someone runs this by hand and picks "live".
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to publish
+        type: choice
+        options: [preview, live]
+        default: preview
+
+permissions:
+  contents: read
+  id-token: write # lets GitHub sign in to Google Cloud without a stored key
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: aa-technologies-dc9c8
+  FIREBASE_TOOLS: firebase-tools@16.0.1
+
+jobs:
+  deploy:
+    # Skipped until gcp/setup.sh has been run and its value saved in GitHub.
+    if: github.ref == 'refs/heads/main' && vars.GCP_WIF_PROVIDER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the website files
+        run: |
+          test -s public/index.html
+          grep -qi '</html>' public/index.html
+          if grep -q "email:''" public/index.html; then
+            echo "::warning::The contact email is still blank in public/index.html"
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: github-deployer@${{ env.PROJECT_ID }}.iam.gserviceaccount.com
+
+      - name: Publish preview
+        if: inputs.target != 'live'
+        run: |
+          set -o pipefail
+          npx --yes "$FIREBASE_TOOLS" hosting:channel:deploy preview --expires 30d \
+            --no-authorized-domains --project "$PROJECT_ID" --non-interactive | tee out.txt
+          echo "Preview: $(grep -oE 'https://[^ ]+\.web\.app' out.txt | tail -1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish live website
+        if: inputs.target == 'live'
+        run: |
+          npx --yes "$FIREBASE_TOOLS" deploy --only hosting \
+            --project "$PROJECT_ID" --non-interactive -m "GitHub ${GITHUB_SHA::7}"
+          echo "Live: https://$PROJECT_ID.web.app" >> "$GITHUB_STEP_SUMMARY"
